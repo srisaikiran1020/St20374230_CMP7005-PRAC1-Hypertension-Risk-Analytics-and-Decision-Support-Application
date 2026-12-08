@@ -50,3 +50,38 @@ def waist_risk(waist_cm: pd.Series, gender: pd.Series) -> pd.Series:
     return pd.Categorical(result, categories=WAIST_LABELS, ordered=True)
 
 
+def pulse_pressure(systolic: pd.Series, diastolic: pd.Series) -> pd.Series:
+    """SBP - DBP (mmHg). Descriptive physiology only; outcome-derived."""
+    return systolic - diastolic
+
+
+def mean_arterial_pressure(systolic: pd.Series, diastolic: pd.Series) -> pd.Series:
+    """Estimated MAP = (SBP + 2 x DBP) / 3 (mmHg). Descriptive physiology only; outcome-derived."""
+    return (systolic + 2 * diastolic) / 3
+
+
+def nice_clinic_threshold(systolic: pd.Series, diastolic: pd.Series) -> pd.Series:
+    """True when a single reading is at or above the NICE clinic threshold (140/90 mmHg).
+
+    This is *not* a diagnosis: NICE requires ambulatory or home monitoring to confirm.
+    """
+    sbp, dbp = NICE_CLINIC
+    return (systolic >= sbp) | (diastolic >= dbp)
+
+
+def add_features(frame: pd.DataFrame) -> pd.DataFrame:
+    """Return a copy of ``frame`` with every engineered feature added."""
+    out = frame.copy()
+    out["Age_Group"] = age_group(out["Age"])
+    out["BMI_Category"] = bmi_category(out["BMI"])
+    out["Waist_Risk"] = waist_risk(out["Waist_Circumference_cm"], out["Gender"])
+    out["Glucose_Category"] = glucose_category(out["Fasting_Glucose_mg_dL"])
+    out["Sleep_Group"] = sleep_group(out["Sleep_Hours"])
+    out["Pulse_Pressure_mmHg"] = pulse_pressure(out["Systolic_BP_mmHg"], out["Diastolic_BP_mmHg"])
+    out["Mean_Arterial_Pressure_mmHg"] = mean_arterial_pressure(out["Systolic_BP_mmHg"], out["Diastolic_BP_mmHg"]).round(1)
+    out["NICE_Clinic_Threshold"] = nice_clinic_threshold(out["Systolic_BP_mmHg"], out["Diastolic_BP_mmHg"])
+    # UK reporting units (display only, same information as the US-unit columns).
+    out["Glucose_mmol_L"] = (out["Fasting_Glucose_mg_dL"] / GLUCOSE_MG_DL_PER_MMOL_L).round(2)
+    out["Cholesterol_mmol_L"] = (out["Cholesterol_mg_dL"] / CHOLESTEROL_MG_DL_PER_MMOL_L).round(2)
+    out["Creatinine_umol_L"] = (out["Creatinine_mg_dL"] * CREATININE_UMOL_L_PER_MG_DL).round(1)
+    return out
