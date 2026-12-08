@@ -68,3 +68,55 @@ def preprocess(raw: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
     return frame, log
 
 
+def missingness_table(frame: pd.DataFrame) -> pd.DataFrame:
+    """Missing count and percentage per column, including "Not recorded" categorical levels."""
+    rows = []
+    for column in frame.columns:
+        series = frame[column]
+        if isinstance(series.dtype, pd.CategoricalDtype) and NOT_RECORDED in series.cat.categories:
+            missing = int((series == NOT_RECORDED).sum())
+        else:
+            missing = int(series.isna().sum())
+        rows.append({"variable": column, "missing": missing, "missing_pct": round(100 * missing / len(frame), 2)})
+    table = pd.DataFrame(rows)
+    return table[table["missing"] > 0].sort_values("missing", ascending=False).reset_index(drop=True)
+
+
+def is_missing(frame: pd.DataFrame, column: str) -> pd.Series:
+    """Boolean mask of missing values for a column, treating "Not recorded" as missing."""
+    series = frame[column]
+    if isinstance(series.dtype, pd.CategoricalDtype) and NOT_RECORDED in series.cat.categories:
+        return series == NOT_RECORDED
+    return series.isna()
+
+
+def missingness_by_group(frame: pd.DataFrame, column: str, group: str) -> pd.DataFrame:
+    """Percentage of ``column`` missing within each level of ``group``."""
+    mask = is_missing(frame, column)
+    grouped = mask.groupby(frame[group], observed=True)
+    return pd.DataFrame({"n": grouped.size(), "missing": grouped.sum(), "missing_pct": (grouped.mean() * 100).round(1)}).reset_index()
+
+
+def complete_case_counts(frame: pd.DataFrame, columns: list[str]) -> int:
+    """Number of rows with no missing value in any of ``columns``."""
+    mask = pd.Series(True, index=frame.index)
+    for column in columns:
+        mask &= ~is_missing(frame, column)
+    return int(mask.sum())
+
+
+def preprocessing_audit(raw: pd.DataFrame, processed: pd.DataFrame) -> pd.DataFrame:
+    """Before/after comparison demonstrating what preprocessing did (and did not) change."""
+    numeric = [c for c in NUMERIC_COLUMNS if c in raw.columns]
+    rows = [
+        ("Rows", len(raw), len(processed)),
+        ("Columns", raw.shape[1], processed.shape[1]),
+        ("Blank categorical cells", int(raw[CATEGORICAL_WITH_MISSING].isna().sum().sum()),
+         int(sum((processed[c] == NOT_RECORDED).sum() for c in CATEGORICAL_WITH_MISSING))),
+        ("Missing numeric cells", int(raw[numeric].isna().sum().sum()), int(processed[numeric].isna().sum().sum())),
+        ("Exact duplicate rows", int(raw.duplicated().sum()), int(processed[raw.columns].duplicated().sum())),
+        ("Mean age (years)", round(raw["Age"].mean(), 2), round(processed["Age"].mean(), 2)),
+        ("Hypertension prevalence (%)", round(100 * (raw["Hypertension"] == "Yes").mean(), 2),
+         round(100 * processed["HTN"].mean(), 2)),
+    ]
+    return pd.DataFrame(rows, columns=["measure", "before", "after"])
