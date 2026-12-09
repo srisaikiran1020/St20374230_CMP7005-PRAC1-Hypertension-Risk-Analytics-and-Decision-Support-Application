@@ -127,3 +127,63 @@ def describe_strength_v(v: float) -> str:
     return "strong"
 
 
+# --------------------------------------------------------------------------- numeric comparisons
+def hedges_g(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
+    """Hedges' g (bias-corrected standardised mean difference, x - y) with approximate 95% CI."""
+    n1, n2 = len(x), len(y)
+    s_pooled = math.sqrt(((n1 - 1) * np.var(x, ddof=1) + (n2 - 1) * np.var(y, ddof=1)) / (n1 + n2 - 2))
+    d = (np.mean(x) - np.mean(y)) / s_pooled
+    j = 1 - 3 / (4 * (n1 + n2) - 9)
+    g = j * d
+    se = math.sqrt((n1 + n2) / (n1 * n2) + g**2 / (2 * (n1 + n2)))
+    return (float(g), float(g - Z_95 * se), float(g + Z_95 * se))
+
+
+def cliffs_delta(x: np.ndarray, y: np.ndarray) -> float:
+    """Cliff's delta: P(X > Y) - P(X < Y), a rank-based effect size (derived from Mann-Whitney U)."""
+    u = stats.mannwhitneyu(x, y, alternative="two-sided").statistic
+    return float(2 * u / (len(x) * len(y)) - 1)
+
+
+def compare_numeric(frame: pd.DataFrame, column: str, outcome: str = "HTN") -> dict[str, float]:
+    """Compare a numeric variable between outcome groups (1 vs 0) using available cases.
+
+    Reports Welch's t-test (robust to unequal variances) and the Mann-Whitney U test
+    (no normality assumption), with Hedges' g and Cliff's delta as effect sizes.
+    """
+    data = frame[[column, outcome]].dropna()
+    x = data.loc[data[outcome] == 1, column].to_numpy(dtype=float)
+    y = data.loc[data[outcome] == 0, column].to_numpy(dtype=float)
+    welch = stats.ttest_ind(x, y, equal_var=False)
+    mwu = stats.mannwhitneyu(x, y, alternative="two-sided")
+    g, g_lo, g_hi = hedges_g(x, y)
+    return {
+        "variable": column, "n_yes": len(x), "n_no": len(y),
+        "mean_yes": float(np.mean(x)), "mean_no": float(np.mean(y)),
+        "sd_yes": float(np.std(x, ddof=1)), "sd_no": float(np.std(y, ddof=1)),
+        "median_yes": float(np.median(x)), "median_no": float(np.median(y)),
+        "mean_diff": float(np.mean(x) - np.mean(y)),
+        "welch_t": float(welch.statistic), "welch_p": float(welch.pvalue),
+        "mwu_p": float(mwu.pvalue), "hedges_g": g, "g_ci_low": g_lo, "g_ci_high": g_hi,
+        "cliffs_delta": cliffs_delta(x, y),
+        "skew_yes": float(stats.skew(x)), "skew_no": float(stats.skew(y)),
+    }
+
+
+def describe_strength_g(g: float) -> str:
+    """Plain-English label for |g| (Cohen, 1988): 0.2 small, 0.5 medium, 0.8 large."""
+    g = abs(g)
+    if g < 0.2:
+        return "negligible"
+    if g < 0.5:
+        return "small"
+    if g < 0.8:
+        return "medium"
+    return "large"
+
+
+def spearman_matrix(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+    """Pairwise Spearman rank correlations (pairwise-complete observations)."""
+    return frame[columns].corr(method="spearman")
+
+
