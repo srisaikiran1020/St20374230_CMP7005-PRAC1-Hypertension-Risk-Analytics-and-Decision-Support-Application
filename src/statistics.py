@@ -187,3 +187,87 @@ def spearman_matrix(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     return frame[columns].corr(method="spearman")
 
 
+# --------------------------------------------------------------------------- multiplicity
+def bh_adjust(p_values: Sequence[float]) -> np.ndarray:
+    """Benjamini-Hochberg false-discovery-rate adjusted p-values (1995)."""
+    p = np.asarray(p_values, dtype=float)
+    return multipletests(p, method="fdr_bh")[1]
+
+
+# --------------------------------------------------------------------------- confounding
+def mantel_haenszel(frame: pd.DataFrame, exposure: str, exposed_level: str, reference_level: str,
+                    strata: str, outcome: str = "HTN") -> dict[str, float]:
+    """Crude and Mantel-Haenszel (stratum-adjusted) odds ratios for one exposure contrast.
+
+    Strata with an empty row or column are dropped. Breslow-Day tests whether the OR
+    is homogeneous across strata (a small p suggests effect modification).
+    """
+    data = frame[frame[exposure].isin([exposed_level, reference_level])].dropna(subset=[strata])
+    tables = []
+    for _, stratum in data.groupby(strata, observed=True):
+        exp = stratum[exposure] == exposed_level
+        a = int(((stratum[outcome] == 1) & exp).sum())
+        b = int(((stratum[outcome] == 0) & exp).sum())
+        c = int(((stratum[outcome] == 1) & ~exp).sum())
+        d = int(((stratum[outcome] == 0) & ~exp).sum())
+        if min(a + b, c + d, a + c, b + d) > 0:
+            tables.append(np.array([[a, b], [c, d]]))
+    exp_all = data[exposure] == exposed_level
+    a, b = int(((data[outcome] == 1) & exp_all).sum()), int(((data[outcome] == 0) & exp_all).sum())
+    c, d = int(((data[outcome] == 1) & ~exp_all).sum()), int(((data[outcome] == 0) & ~exp_all).sum())
+    crude_or = (a * d) / (b * c) if b * c > 0 else math.nan
+    crude_se = math.sqrt(1 / a + 1 / b + 1 / c + 1 / d) if min(a, b, c, d) > 0 else math.nan
+    st = StratifiedTable(tables)
+    lo, hi = st.oddsratio_pooled_confint()
+    return {
+        "crude_or": crude_or,
+        "crude_ci_low": math.exp(math.log(crude_or) - Z_95 * crude_se),
+        "crude_ci_high": math.exp(math.log(crude_or) + Z_95 * crude_se),
+        "mh_or": float(st.oddsratio_pooled), "mh_ci_low": float(lo), "mh_ci_high": float(hi),
+        "mh_p_value": float(st.test_null_odds().pvalue),
+        "breslow_day_p": float(st.test_equal_odds().pvalue),
+        "n": int(len(data)), "strata_used": len(tables),
+    }
+
+
+# --------------------------------------------------------------------------- regression (explanatory)
+def logistic_odds_ratios(frame: pd.DataFrame, formula: str) -> tuple[pd.DataFrame, dict[str, float]]:
+    """Fit an explanatory logistic regression and return odds ratios with 95% CIs.
+
+    Rows with any missing value in the model variables are excluded (complete-case).
+    This is used to describe *adjusted population-level associations*; it is not a
+    prediction model and is never applied to individual patients.
+    """
+    data = frame.copy()
+    # Empty category levels (e.g. an unused "Not recorded") would create all-zero dummy
+    # columns and a singular design matrix, so they are dropped before fitting.
+    for column in data.columns:
+        if isinstance(data[column].dtype, pd.CategoricalDtype):
+            data[column] = data[column].cat.remove_unused_categories()
+    model = smf.logit(formula, data=data).fit(disp=False, maxiter=200)
+    conf = model.conf_int()
+    table = pd.DataFrame({
+        "term": model.params.index,
+        "odds_ratio": np.exp(model.params.values),
+        "ci_low": np.exp(conf[0].values),
+        "ci_high": np.exp(conf[1].values),
+        "p_value": model.pvalues.values,
+    })
+    table = table[table["term"] != "Intercept"].reset_index(drop=True)
+    info = {
+        "n_used": int(model.nobs),
+        "events": int(model.model.endog.sum()),
+        "pseudo_r2": float(model.prsquared),
+        "llr_p_value": float(model.llr_pvalue),
+        "aic": float(model.aic),
+        "converged": bool(model.mle_retvals.get("converged", False)),
+    }
+    return table, info
+
+
+def variance_inflation(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+    """Variance inflation factors for numeric predictors (complete cases); > 5 suggests collinearity."""
+    data = frame[columns].dropna().astype(float)
+    design = np.column_stack([np.ones(len(data)), data.to_numpy()])
+    vif = [variance_inflation_factor(design, i + 1) for i in range(len(columns))]
+    return pd.DataFrame({"variable": columns, "vif": vif})
