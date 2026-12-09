@@ -66,3 +66,64 @@ def prevalence_table(frame: pd.DataFrame, group: str | Sequence[str], outcome: s
     return agg
 
 
+# --------------------------------------------------------------------------- categorical tests
+def _known_values(frame: pd.DataFrame, column: str) -> pd.DataFrame:
+    """Rows where ``column`` is neither missing nor "Not recorded" (used for hypothesis tests)."""
+    data = frame.dropna(subset=[column])
+    return data[data[column].astype(str) != NOT_RECORDED]
+
+
+def chi_square_test(frame: pd.DataFrame, column: str, outcome: str = "HTN") -> dict[str, float]:
+    """Pearson chi-square test of independence with Cramer's V.
+
+    "Not recorded" answers are excluded. Reports the smallest expected count so the
+    large-sample assumption can be checked (all expected counts >= 5 is the usual rule).
+    """
+    data = _known_values(frame, column)
+    table = pd.crosstab(data[column], data[outcome])
+    table = table.loc[table.sum(axis=1) > 0]
+    if table.shape[0] < 2 or table.shape[1] < 2:
+        return {"chi2": math.nan, "dof": 0, "p_value": math.nan, "cramers_v": math.nan,
+                "min_expected": math.nan, "n": int(table.values.sum())}
+    chi2, p, dof, expected = stats.chi2_contingency(table, correction=False)
+    n = table.values.sum()
+    v = math.sqrt(chi2 / (n * (min(table.shape) - 1)))
+    return {"chi2": float(chi2), "dof": int(dof), "p_value": float(p), "cramers_v": float(v),
+            "min_expected": float(expected.min()), "n": int(n)}
+
+
+def cochran_armitage_trend(frame: pd.DataFrame, column: str, outcome: str = "HTN",
+                           scores: Sequence[float] | None = None) -> dict[str, float]:
+    """Cochran-Armitage test for a linear trend in proportions across ordered groups.
+
+    Uses equally spaced scores (0, 1, 2, ...) in category order unless ``scores`` is given.
+    "Not recorded" answers are excluded because they have no position in the ordering.
+    """
+    data = _known_values(frame, column)
+    grouped = data.groupby(column, observed=True)[outcome].agg(["size", "sum"])
+    n_i = grouped["size"].to_numpy(dtype=float)
+    r_i = grouped["sum"].to_numpy(dtype=float)
+    t = np.arange(len(n_i), dtype=float) if scores is None else np.asarray(scores, dtype=float)
+    if len(n_i) < 2:
+        return {"z": math.nan, "p_value": math.nan, "n": int(n_i.sum())}
+    n, r = n_i.sum(), r_i.sum()
+    p_bar = r / n
+    t_stat = np.sum(t * (r_i - n_i * p_bar))
+    var = p_bar * (1 - p_bar) * (np.sum(n_i * t**2) - np.sum(n_i * t) ** 2 / n)
+    z = t_stat / math.sqrt(var)
+    return {"z": float(z), "p_value": float(2 * stats.norm.sf(abs(z))), "n": int(n)}
+
+
+def describe_strength_v(v: float) -> str:
+    """Plain-English label for Cramer's V (Cohen, 1988 conventions for small tables)."""
+    if math.isnan(v):
+        return "not estimable"
+    if v < 0.1:
+        return "negligible"
+    if v < 0.3:
+        return "weak"
+    if v < 0.5:
+        return "moderate"
+    return "strong"
+
+
