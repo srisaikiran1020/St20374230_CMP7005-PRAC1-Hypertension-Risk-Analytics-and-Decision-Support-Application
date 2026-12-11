@@ -271,3 +271,68 @@ with tab_compare:
                      hide_index=True)
         st.download_button("Download comparison (CSV)", csv_bytes(desc), "hyperscope_cohort_comparison.csv", "text/csv", key="dl_cmp")
 
+# ------------------------------------------------------------------ blood pressure context
+with tab_bp:
+    b1, b2 = st.columns([1.5, 1])
+    with b1:
+        st.plotly_chart(charts.bp_scatter(cohort, f"Recorded systolic vs diastolic BP (n = {summary['n']:,})"))
+    with b2:
+        n_c = summary["n"]
+        nice = int(cohort["NICE_Clinic_Threshold"].sum())
+        label_yes = int(cohort["HTN"].sum())
+        note("Why BP is not shown as a ‘risk factor’",
+             "The hypertension label is <b>defined by</b> these readings (≥130 systolic or ≥80 diastolic). Every point "
+             "above or to the right of the dashed lines is labelled ‘Yes’. Relating BP to the label would be circular, "
+             "so BP is used here only to describe the population.")
+        st.write("")
+        note("Threshold lens for this cohort",
+             f"Dataset label (≥130/80): <b>{label_yes:,}</b> records ({100 * label_yes / n_c:.1f}%).<br>"
+             f"NICE clinic threshold (≥140/90): <b>{nice:,}</b> records ({100 * nice / n_c:.1f}%).<br>"
+             f"So {label_yes - nice:,} ‘Yes’ records sit in the 130–139/80–89 band, which UK guidance would not label "
+             "hypertensive on a clinic reading.")
+    pp = cohort.groupby("Age_Group", observed=True)[["Pulse_Pressure_mmHg", "Mean_Arterial_Pressure_mmHg"]].median().round(1)
+    pp.insert(0, "n", cohort.groupby("Age_Group", observed=True).size())
+    st.markdown("**Derived BP measures by age group (median)**: descriptive physiology only")
+    st.dataframe(pp.reset_index().rename(columns={"Age_Group": "Age group", "Pulse_Pressure_mmHg": "Pulse pressure (mmHg)",
+                                                  "Mean_Arterial_Pressure_mmHg": "Mean arterial pressure (mmHg)"}),
+                 hide_index=True)
+    st.caption("Pulse pressure (SBP − DBP) usually widens with age as arteries stiffen. Mean arterial pressure = (SBP + 2×DBP)/3.")
+
+# ------------------------------------------------------------------ adjusted associations
+with tab_adjusted:
+    model_table, info = get_main_model()
+    st.markdown(
+        f"Which associations **remain after accounting for each other**? Odds ratios come from one explanatory logistic "
+        f"regression fitted to the whole dataset ({info['n_used']:,} complete records, {info['events']:,} labelled ‘Yes’). "
+        "This tab ignores the sidebar filters, because refitting the model on small cohorts would be unstable. "
+        "Blood pressure variables are excluded because they define the outcome.")
+    st.plotly_chart(charts.forest_plot(model_table, "Adjusted odds ratios (95% CI)"))
+    st.caption("Orange = odds clearly higher; blue = clearly lower; grey = interval crosses 1 (no clear association). "
+               "Each OR is adjusted for every other variable shown.")
+    note("How to read this",
+         "An OR of 2 means the <i>odds</i> of the label are twice as high in that group as in the reference group, "
+         "for records alike on all other variables. These are population associations in a cross-sectional dataset. "
+         "They do not show cause and they are not individual risk estimates. "
+         f"Model fit: McFadden pseudo-R² = {info['pseudo_r2']:.2f}.")
+    with st.expander("Table of adjusted odds ratios"):
+        shown = model_table[["label", "odds_ratio", "ci_low", "ci_high", "p_value"]].round(3)
+        st.dataframe(shown.rename(columns={"label": "Term", "odds_ratio": "OR", "ci_low": "CI low", "ci_high": "CI high", "p_value": "p"}),
+                     hide_index=True)
+        st.download_button("Download odds ratios (CSV)", csv_bytes(shown), "hyperscope_adjusted_or.csv", "text/csv", key="dl_or")
+
+    st.subheader("Missing-data impact")
+    alcohol, imputed, attrs = get_sensitivity()
+    st.markdown("Do the conclusions change if the missing alcohol answers are handled differently? Each row makes a "
+                "different assumption about the 1,368 blank answers.")
+    alc = alcohol[["scenario", "assumption", "n_analysed", "prev_heavy_pct", "heavy_vs_occasional_or", "or_ci_low", "or_ci_high", "trend_p"]].copy()
+    alc.columns = ["Scenario", "Assumption", "n", "Heavy: prevalence %", "Heavy vs occasional OR*", "CI low", "CI high", "Trend p"]
+    st.dataframe(alc.round(3), hide_index=True)
+    st.caption("*OR adjusted for age and gender.")
+    worst = alcohol.iloc[-1]
+    note("What changes and what does not",
+         f"Under realistic assumptions (A–C) heavy drinking is consistently associated with higher odds "
+         f"(OR {alcohol['heavy_vs_occasional_or'].iloc[:3].min():.2f}–{alcohol['heavy_vs_occasional_or'].iloc[:3].max():.2f}). "
+         f"Only the extreme assumption that every blank is a heavy drinker removes it (OR {worst['heavy_vs_occasional_or']:.2f}). "
+         f"For the numeric gaps, refitting the full model with group-median imputation "
+         f"(n = {attrs['n_imputed']:,} instead of {attrs['n_complete_case']:,}) changes every odds ratio by at most "
+         f"{imputed['or_change_pct'].abs().max():.1f}%, so the complete-case results are robust to this choice.")
