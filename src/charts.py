@@ -141,3 +141,83 @@ def missingness_bars(table: pd.DataFrame, title: str) -> go.Figure:
     return _base_layout(fig, title, height=80 + 40 * len(table))
 
 
+def bp_scatter(frame: pd.DataFrame, title: str, max_points: int = 5000) -> go.Figure:
+    """Systolic vs diastolic BP coloured by dataset label, with ACC/AHA and NICE thresholds drawn."""
+    data = frame.sample(n=min(max_points, len(frame)), random_state=7) if len(frame) > max_points else frame
+    fig = go.Figure()
+    for label, symbol in [("No", "circle"), ("Yes", "diamond")]:
+        subset = data[data["Hypertension"].astype(str) == label]
+        fig.add_scattergl(
+            x=subset["Diastolic_BP_mmHg"], y=subset["Systolic_BP_mmHg"], mode="markers",
+            name=f"Hypertension: {label} (n={len(subset):,})",
+            marker={"color": HTN_COLOURS[label], "size": 5, "opacity": 0.45, "symbol": symbol},
+            hovertemplate="SBP %{y} / DBP %{x} mmHg<extra>" + label + "</extra>",
+        )
+    for value, axis, text, dash in [(130, "y", "130 systolic: dataset threshold", "dash"),
+                                     (80, "x", "80 diastolic", "dash"),
+                                     (NICE_CLINIC[0], "y", "140 systolic: NICE clinic threshold", "dot"),
+                                     (NICE_CLINIC[1], "x", "90 diastolic", "dot")]:
+        if axis == "y":
+            fig.add_hline(y=value, line_dash=dash, line_color=COLOURS["navy"], line_width=1,
+                          annotation_text=text, annotation_position="top left")
+        else:
+            fig.add_vline(x=value, line_dash=dash, line_color=COLOURS["navy"], line_width=1,
+                          annotation_text=text, annotation_position="bottom right")
+    fig.update_xaxes(title="Diastolic BP (mmHg)")
+    fig.update_yaxes(title="Systolic BP (mmHg)")
+    return _base_layout(fig, title, height=500)
+
+
+def prevalence_heatmap(table: pd.DataFrame, row: str, column: str, title: str) -> go.Figure:
+    """Two-way prevalence heatmap; each cell shows prevalence and n, small cells are greyed out.
+
+    ``table`` comes from :func:`src.cohorts.two_way_prevalence`.
+    """
+    rows = [r for r in table[row].cat.categories if r in set(table[row])] if hasattr(table[row], "cat") else sorted(table[row].unique())
+    cols = [c for c in table[column].cat.categories if c in set(table[column])] if hasattr(table[column], "cat") else sorted(table[column].unique())
+    z = np.full((len(rows), len(cols)), np.nan)
+    text = np.full((len(rows), len(cols)), "", dtype=object)
+    for _, rec in table.iterrows():
+        i, j = rows.index(rec[row]), cols.index(rec[column])
+        if rec["suppressed"]:
+            text[i, j] = f"n={int(rec['n'])}<br>too few"
+        else:
+            z[i, j] = rec["prevalence_pct"]
+            text[i, j] = f"{rec['prevalence_pct']:.0f}%<br>n={int(rec['n'])}"
+    fig = go.Figure(go.Heatmap(
+        z=z, x=[str(c) for c in cols], y=[str(r) for r in rows], text=text,
+        colorscale=[[0, "#F0F9F8"], [0.4, "#5FB3A9"], [0.7, "#0F766E"], [1, "#0B3B37"]], zmin=0, zmax=100,
+        colorbar={"title": "Prevalence (%)"}, hoverongaps=False,
+        hovertemplate="%{y} × %{x}<br>%{text}<extra></extra>",
+    ))
+    # Cell labels as annotations so the text colour can switch for contrast on dark cells.
+    for i, r in enumerate(rows):
+        for j, c in enumerate(cols):
+            if text[i, j]:
+                dark = not np.isnan(z[i, j]) and z[i, j] >= 55
+                fig.add_annotation(x=str(c), y=str(r), text=text[i, j], showarrow=False,
+                                   font={"color": "white" if dark else COLOURS["navy"], "size": 12})
+    fig.update_xaxes(title=display_name(column), side="bottom")
+    fig.update_yaxes(title=display_name(row), autorange="reversed")
+    fig.update_layout(plot_bgcolor="#E5E7EB")
+    return _base_layout(fig, title, height=120 + 70 * len(rows))
+
+
+def forest_plot(table: pd.DataFrame, title: str, label_col: str = "label") -> go.Figure:
+    """Forest plot of odds ratios (log scale) with 95% CIs and a reference line at OR = 1."""
+    data = table.iloc[::-1]
+    significant = data["ci_low"] > 1
+    protective = data["ci_high"] < 1
+    colours = np.where(significant, COLOURS["htn_yes"], np.where(protective, COLOURS["htn_no"], COLOURS["grey"]))
+    fig = go.Figure(go.Scatter(
+        x=data["odds_ratio"], y=data[label_col], mode="markers",
+        marker={"color": colours, "size": 9, "symbol": "square"},
+        error_x={"type": "data", "symmetric": False, "array": data["ci_high"] - data["odds_ratio"],
+                 "arrayminus": data["odds_ratio"] - data["ci_low"], "color": COLOURS["navy"], "thickness": 1.2},
+        customdata=np.stack([data["ci_low"], data["ci_high"], data["p_value"]], axis=-1),
+        hovertemplate="<b>%{y}</b><br>OR %{x:.2f} (95% CI %{customdata[0]:.2f}–%{customdata[1]:.2f})<br>p = %{customdata[2]:.3g}<extra></extra>",
+    ))
+    fig.add_vline(x=1, line_color=COLOURS["navy"], line_width=1)
+    fig.update_xaxes(type="log", title="Adjusted odds ratio (log scale; >1 = higher odds of the label)")
+    fig.update_yaxes(title=None)
+    return _base_layout(fig, title, height=110 + 28 * len(data))
