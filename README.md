@@ -46,7 +46,7 @@ HyperScope/
 │   └── figures.py                 # Matplotlib figures for the notebook
 ├── notebooks/CMP7005_PRAC1_Analysis.ipynb
 ├── data/raw/hypertension_dataset_5000.csv   # The supplied data, unchanged (the tests check this)
-├── tests/                         # 68 pytest tests, including Streamlit AppTest
+├── tests/                         # 85 pytest tests, including Streamlit AppTest
 ├── assets/styles.css · .streamlit/config.toml
 └── requirements.txt
 ```
