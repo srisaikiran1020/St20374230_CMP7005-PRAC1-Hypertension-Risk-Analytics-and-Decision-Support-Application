@@ -181,3 +181,93 @@ with tab_factor:
     st.download_button("Download this summary (CSV)", csv_bytes(export.round(2)),
                        f"hyperscope_{factor.lower()}_prevalence.csv", "text/csv", key="dl_factor")
 
+# ------------------------------------------------------------------ lifestyle combinations
+COMBO_OPTIONS = ["Salt_Intake", "Physical_Activity", "Alcohol_Consumption", "Smoking_Status", "Stress_Level",
+                 "BMI_Category", "Age_Group", "Family_History_HTN"]
+with tab_combo:
+    st.markdown("Which **combinations** of characteristics mark the highest-burden groups? Each cell shows label "
+                f"prevalence and the number of records. Cells with fewer than {MIN_CELL_N} records are greyed out.")
+    k1, k2 = st.columns(2)
+    row_var = k1.selectbox("Rows", COMBO_OPTIONS, index=0, format_func=display_name, key="combo_row")
+    col_var = k2.selectbox("Columns", [c for c in COMBO_OPTIONS if c != row_var], index=0, format_func=display_name, key="combo_col")
+    combo_data = cohort[(cohort[row_var].astype(str) != NOT_RECORDED) & (cohort[col_var].astype(str) != NOT_RECORDED)]
+    combo = two_way_prevalence(combo_data, row_var, col_var)
+    if combo.empty:
+        st.info("No records in this cohort for the chosen combination.")
+    else:
+        st.plotly_chart(charts.prevalence_heatmap(combo, row_var, col_var,
+                        f"Label prevalence: {display_name(row_var).lower()} × {display_name(col_var).lower()} (n = {len(combo_data):,})"))
+        shown = combo[~combo["suppressed"]]
+        if len(shown) >= 2:
+            lo_cell, hi_cell = shown.loc[shown["prevalence_pct"].idxmin()], shown.loc[shown["prevalence_pct"].idxmax()]
+            note("Reading the grid",
+                 f"Lowest: <b>{lo_cell[row_var]} × {lo_cell[col_var]}</b> at {lo_cell['prevalence_pct']:.1f}% "
+                 f"(95% CI {lo_cell['ci_low_pct']:.1f}–{lo_cell['ci_high_pct']:.1f}%, n = {int(lo_cell['n'])}). "
+                 f"Highest: <b>{hi_cell[row_var]} × {hi_cell[col_var]}</b> at {hi_cell['prevalence_pct']:.1f}% "
+                 f"(95% CI {hi_cell['ci_low_pct']:.1f}–{hi_cell['ci_high_pct']:.1f}%, n = {int(hi_cell['n'])}). "
+                 "These are observed group rates, not a validated risk score. Groups may also differ in age and gender.")
+        suppressed = int(combo["suppressed"].sum())
+        if suppressed:
+            st.caption(f"{suppressed} cell(s) suppressed because n < {MIN_CELL_N}.")
+        st.download_button("Download grid (CSV)", csv_bytes(combo.round(2)), "hyperscope_combination.csv", "text/csv", key="dl_combo")
+
+# ------------------------------------------------------------------ cohort comparison
+def _cohort_controls(prefix: str, default_gender: list[str], default_age: tuple[int, int]) -> CohortFilter:
+    age = st.slider("Age (years)", AGE_MIN, AGE_MAX, default_age, key=f"{prefix}_age")
+    gender = st.multiselect("Gender", ["Female", "Male"], default=default_gender, key=f"{prefix}_gender", placeholder="All")
+    extra_var = st.selectbox("Plus one characteristic (optional)", ["(none)"] + list(FILTER_COLUMNS)[1:] + ["Alcohol_Consumption"],
+                             format_func=lambda c: c if c == "(none)" else display_name(c), key=f"{prefix}_var")
+    categories: dict[str, list[str]] = {"Gender": gender}
+    if extra_var != "(none)":
+        categories[extra_var] = st.multiselect("Levels", _levels(extra_var), key=f"{prefix}_levels", placeholder="All")
+    return CohortFilter(age_range=age, categories=categories)
+
+
+with tab_compare:
+    st.markdown("Define two groups and compare their label prevalence. This tab uses its own definitions and ignores "
+                "the sidebar filters.")
+    ca, cb = st.columns(2)
+    with ca:
+        st.markdown("**Cohort A**")
+        def_a = _cohort_controls("cmpA", ["Male"], (40, 59))
+    with cb:
+        st.markdown("**Cohort B**")
+        def_b = _cohort_controls("cmpB", ["Female"], (40, 59))
+    cohort_a, cohort_b = apply_filter(data, def_a), apply_filter(data, def_b)
+    sum_a, sum_b = cohort_summary(cohort_a), cohort_summary(cohort_b)
+    m1, m2, m3 = st.columns(3)
+    with m1:
+        kpi("Cohort A", fmt_pct(sum_a["prevalence_pct"]), f"n = {sum_a['n']:,} · {def_a.describe()}")
+    with m2:
+        kpi("Cohort B", fmt_pct(sum_b["prevalence_pct"]), f"n = {sum_b['n']:,} · {def_b.describe()}")
+    comparison = compare_cohorts(cohort_a, cohort_b)
+    with m3:
+        if math.isnan(comparison["difference_pp"]):
+            kpi("Difference (A − B)", "–", "one cohort is empty")
+        else:
+            kpi("Difference (A − B)", f"{comparison['difference_pp']:+.1f} pp",
+                f"95% CI {comparison['ci_low_pp']:+.1f} to {comparison['ci_high_pp']:+.1f} pp (Newcombe)")
+    st.write("")
+    for label, s in [("A", sum_a), ("B", sum_b)]:
+        if reliability(s["n"]) in ("empty", "insufficient"):
+            warning_box(f"Cohort {label} has {s['n']} records, too few for a reliable estimate.")
+    if comparison["identical"]:
+        warning_box("Cohorts A and B contain exactly the same records.")
+    elif comparison["overlapping"]:
+        warning_box(f"<b>The cohorts overlap:</b> {comparison['overlap']:,} records belong to both. The confidence interval "
+                    "assumes independent groups, so it is only approximate here.")
+    if sum_a["n"] and sum_b["n"]:
+        verdict = ("The interval excludes zero, so the groups differ beyond what chance alone would usually produce."
+                   if comparison["ci_excludes_zero"] else
+                   "The interval includes zero, so the data are consistent with no difference.")
+        note("Interpretation", f"{verdict} Differences between cohorts may reflect other characteristics (e.g. age) "
+                               "that also differ between them. They do not show that changing one characteristic changes risk.")
+        desc = pd.DataFrame([
+            {"Cohort": "A", **{k: sum_a[k] for k in ("n", "events", "prevalence_pct", "ci_low_pct", "ci_high_pct", "median_age", "female_pct", "median_bmi")}},
+            {"Cohort": "B", **{k: sum_b[k] for k in ("n", "events", "prevalence_pct", "ci_low_pct", "ci_high_pct", "median_age", "female_pct", "median_bmi")}},
+        ]).round(1)
+        st.dataframe(desc.rename(columns={"prevalence_pct": "prevalence %", "ci_low_pct": "CI low %", "ci_high_pct": "CI high %",
+                                          "median_age": "median age", "female_pct": "% female", "median_bmi": "median BMI"}),
+                     hide_index=True)
+        st.download_button("Download comparison (CSV)", csv_bytes(desc), "hyperscope_cohort_comparison.csv", "text/csv", key="dl_cmp")
+
